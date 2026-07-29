@@ -144,7 +144,7 @@ class TwitchCog(commands.Cog):
 
         entries = [
             (
-                f"**{disnake.utils.escape_markdown(user.stream_display_name)}:**\n"
+                f"**{disnake.utils.escape_markdown(user.stream_display_name)}:\n**"
                 f"https://www.twitch.tv/{user.username}"
             )
             for user in twitch_users
@@ -155,7 +155,7 @@ class TwitchCog(commands.Cog):
         description = intro
         omitted = 0
         for index, entry in enumerate(entries):
-            separator = "" if description.endswith("\n\n") else "\n\n"
+            separator = "" if description.endswith("\n") else "\n"
             candidate = f"{description}{separator}{entry}"
             if len(candidate) > STREAM_LIST_DESCRIPTION_LIMIT:
                 omitted = len(entries) - index

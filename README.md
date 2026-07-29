@@ -17,9 +17,15 @@ added or removed.
 - `/add_twitch_user` and `/del_twitch_user` only affect the current guild.
 
 Server members with **Manage Server** permission can configure the bot in any
-guild. The original `STAFF_ROLE` remains supported for backward compatibility.
-Slash commands are registered globally so they are available in every guild
-where the bot is installed.
+guild and manage that guild's delegated bot staff roles:
+
+- `/add_staff_role` grants a role access to stream and welcome configuration.
+- `/remove_staff_role` removes that access.
+- `/staff_roles` privately lists the configured roles.
+
+Staff roles are stored independently for each guild. Only members with
+**Manage Server** can change this list. Slash commands are registered globally
+so they are available in every guild where the bot is installed.
 
 When upgrading from the original single-guild version, the bot adds the new
 database columns automatically. Existing streamers are assigned to the guild
@@ -67,8 +73,16 @@ Copy `.env.example` to `.env` and fill in the values.
 bash run.sh
 ```
 
-`run.sh` intentionally stays in the foreground so a process manager can
-observe and restart it.
+`run.sh` starts the bot with `nohup`, redirects output to `bot.log`, and writes
+the process ID to `bot.pid`. You can safely close the SSH terminal after it
+reports that the bot started. Running the script again will detect the existing
+process instead of starting a duplicate.
+
+Follow the standalone log with:
+
+```bash
+tail -f bot.log
+```
 
 ## Install as a Linux service
 

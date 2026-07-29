@@ -1,19 +1,20 @@
 from disnake.ext import commands
 
-from constants import STAFF_ROLE
+from db import DB, async_session
+
+
+async def user_is_guild_staff(ctx) -> bool:
+    """Allow guild managers or members with a guild-configured staff role."""
+    if ctx.guild is None:
+        return False
+    if ctx.author.guild_permissions.manage_guild:
+        return True
+
+    role_ids = [role.id for role in getattr(ctx.author, "roles", [])]
+    async with async_session() as session:
+        db = DB(session)
+        return await db.has_staff_role(ctx.guild.id, role_ids)
 
 
 def is_guild_staff():
-    """Allow server managers everywhere plus the legacy configured staff role."""
-
-    async def predicate(ctx) -> bool:
-        if ctx.guild is None:
-            return False
-        if ctx.author.guild_permissions.manage_guild:
-            return True
-        return bool(
-            STAFF_ROLE
-            and any(role.id == STAFF_ROLE for role in getattr(ctx.author, "roles", []))
-        )
-
-    return commands.check(predicate)
+    return commands.check(user_is_guild_staff)

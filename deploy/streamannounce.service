@@ -4,10 +4,11 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-Type=simple
+Type=forking
 User=jman
 WorkingDirectory=/home/jman/StreamAnnounceBot/StreamAnnounce
 ExecStart=/bin/bash /home/jman/StreamAnnounceBot/StreamAnnounce/run.sh
+PIDFile=/home/jman/StreamAnnounceBot/StreamAnnounce/bot.pid
 Restart=always
 RestartSec=15
 TimeoutStopSec=30

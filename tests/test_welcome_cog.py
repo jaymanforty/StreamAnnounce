@@ -1,8 +1,5 @@
-import os
 import unittest
 from types import SimpleNamespace
-
-os.environ.setdefault("STAFF_ROLE", "1")
 
 from cogs.welcome_cog import WelcomeCog
 

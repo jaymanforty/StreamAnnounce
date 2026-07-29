@@ -6,6 +6,7 @@ from db.models.twitch_user import TwitchUser
 from db.models.twitch_announce_settings import TwitchSettings
 from db.models.owners import BotOwner
 from db.models.welcome_settings import WelcomeSettings
+from db.models.guild_staff_role import GuildStaffRole
 
 from errors import CustomCommandError
 
@@ -68,6 +69,40 @@ class DB:
         query = select(TwitchSettings).where(TwitchSettings.guild_id.is_not(None))
         result = await self.db_session.execute(query)
         return list(result.scalars().all())
+
+    ### Guild staff roles ###
+
+    async def get_staff_role(
+        self, guild_id: int, role_id: int
+    ) -> GuildStaffRole:
+        """Get one configured staff role from one guild."""
+        query = select(GuildStaffRole).where(
+            GuildStaffRole.guild_id == guild_id,
+            GuildStaffRole.role_id == role_id,
+        )
+        result = await self.db_session.execute(query)
+        return result.scalars().first()
+
+    async def get_staff_roles(self, guild_id: int) -> list[GuildStaffRole]:
+        """Get all configured staff roles for one guild."""
+        query = (
+            select(GuildStaffRole)
+            .where(GuildStaffRole.guild_id == guild_id)
+            .order_by(GuildStaffRole.role_id)
+        )
+        result = await self.db_session.execute(query)
+        return list(result.scalars().all())
+
+    async def has_staff_role(self, guild_id: int, role_ids: list[int]) -> bool:
+        """Return whether any supplied role is configured as staff in this guild."""
+        if not role_ids:
+            return False
+        query = select(GuildStaffRole.role_id).where(
+            GuildStaffRole.guild_id == guild_id,
+            GuildStaffRole.role_id.in_(role_ids),
+        )
+        result = await self.db_session.execute(query)
+        return result.first() is not None
 
     ### Welcome messages ###
 

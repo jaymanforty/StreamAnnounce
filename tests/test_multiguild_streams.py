@@ -1,12 +1,9 @@
-import os
 import unittest
 from types import SimpleNamespace
 
 from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
-
-os.environ.setdefault("STAFF_ROLE", "1")
 
 from cogs.twitch_cog import TwitchCog
 from db import DB, TwitchSettings, TwitchUser
@@ -125,6 +122,7 @@ class LegacyMigrationTests(unittest.TestCase):
                 item["name"]
                 for item in inspect(connection).get_columns("twitch_settings")
             }
+            tables = set(inspect(connection).get_table_names())
 
         self.assertTrue({"guild_id", "display_name"} <= user_columns)
         self.assertTrue(
@@ -135,6 +133,7 @@ class LegacyMigrationTests(unittest.TestCase):
             }
             <= settings_columns
         )
+        self.assertIn("guild_staff_roles", tables)
         engine.dispose()
 
 

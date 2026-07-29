@@ -1,0 +1,16 @@
+[Unit]
+Description=StreamAnnounce Discord bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=jman
+WorkingDirectory=/home/jman/StreamAnnounceBot/StreamAnnounce
+ExecStart=/bin/bash /home/jman/StreamAnnounceBot/StreamAnnounce/run.sh
+Restart=always
+RestartSec=15
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

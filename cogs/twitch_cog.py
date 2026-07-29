@@ -1,275 +1,696 @@
-import os
-import aiohttp
+import asyncio
 import logging
+import os
+from time import monotonic
 
+import aiohttp
+import disnake
+from disnake import Embed, TextChannel
 from disnake.ext import commands, tasks
-from disnake import User, TextChannel, Embed
-from disnake.errors import NotFound
+from sqlalchemy.exc import SQLAlchemyError
 
-from db import async_session, DB, TwitchUser, TwitchSettings
+from checks import is_guild_staff
+from db import DB, TwitchSettings, TwitchUser, async_session
 from extensions import ACI
-from errors import CustomCommandError
-from constants import STAFF_ROLE
 
-TWITCH_CLIENT_ID = os.getenv('TWITCH_CLIENT_ID')
-TWITCH_CLIENT_SECRET = os.getenv('TWITCH_CLIENT_SECRET')
+
+TWITCH_CLIENT_ID = os.getenv("TWITCH_CLIENT_ID")
+TWITCH_CLIENT_SECRET = os.getenv("TWITCH_CLIENT_SECRET")
+TWITCH_API_URL = "https://api.twitch.tv/helix"
+TWITCH_TOKEN_URL = "https://id.twitch.tv/oauth2/token"
+HTTP_TIMEOUT = aiohttp.ClientTimeout(total=30, connect=10)
+TOKEN_REFRESH_BUFFER_SECONDS = 60
+STREAM_LIST_COLOR = 0x4AA3FF
+STREAM_LIST_DESCRIPTION_LIMIT = 4096
 
 
 class TwitchCog(commands.Cog):
-
     def __init__(self, bot: commands.InteractionBot) -> None:
         self.bot = bot
-        self.live_notifications = {}
+        # (guild_id, username) -> channel/message IDs and last stream details.
+        self.live_notifications: dict[tuple[int, str], dict] = {}
+        self._stream_list_locks: dict[int, asyncio.Lock] = {}
+        self._database_ready = asyncio.Event()
+        self._http_session: aiohttp.ClientSession | None = None
+        self._oauth_token: str | None = None
+        self._oauth_expires_at = 0.0
+        self._consecutive_poll_failures = 0
         self.check_live_status.start()
-        self.c = 0
 
-    async def get_oauth_token(self):
-        url = 'https://id.twitch.tv/oauth2/token'
+    def cog_unload(self) -> None:
+        self.check_live_status.cancel()
+        if self._http_session and not self._http_session.closed:
+            asyncio.create_task(self._http_session.close())
+
+    @staticmethod
+    def notification_key(guild_id: int, username: str) -> tuple[int, str]:
+        return guild_id, username.lower()
+
+    async def get_http_session(self) -> aiohttp.ClientSession:
+        if self._http_session is None or self._http_session.closed:
+            self._http_session = aiohttp.ClientSession(timeout=HTTP_TIMEOUT)
+        return self._http_session
+
+    async def get_oauth_token(self, *, force_refresh: bool = False) -> str:
+        if (
+            not force_refresh
+            and self._oauth_token
+            and monotonic() < self._oauth_expires_at
+        ):
+            return self._oauth_token
+
+        session = await self.get_http_session()
         payload = {
-            'client_id': TWITCH_CLIENT_ID,
-            'client_secret': TWITCH_CLIENT_SECRET,
-            'grant_type': 'client_credentials'
+            "client_id": TWITCH_CLIENT_ID,
+            "client_secret": TWITCH_CLIENT_SECRET,
+            "grant_type": "client_credentials",
         }
-        async with aiohttp.ClientSession() as session:
-            async with session.post(url, data=payload) as resp:
-                resp.raise_for_status()
-                data = await resp.json()
-                return data['access_token']
-    
-    async def lookup_twitch_user(self, username, oauth_token):
-        url = f'https://api.twitch.tv/helix/users?login={username}'
-        headers = {
-            'Client-ID': TWITCH_CLIENT_ID,
-            'Authorization': f'Bearer {oauth_token}'
-        }
-        async with aiohttp.ClientSession() as session:
-            async with session.get(url, headers=headers) as resp:
-                resp.raise_for_status()
-                data = await resp.json()
-                return data['data'][0]
-    
-    # /clear_live_notifications
-    @commands.has_role(STAFF_ROLE)
-    @commands.slash_command()
-    async def clear_live_notis(
+        async with session.post(TWITCH_TOKEN_URL, data=payload) as response:
+            response.raise_for_status()
+            data = await response.json()
+
+        token = data.get("access_token")
+        if not token:
+            raise RuntimeError("Twitch token response did not include an access token")
+
+        expires_in = max(0, int(data.get("expires_in", 0)))
+        self._oauth_token = token
+        self._oauth_expires_at = monotonic() + max(
+            0, expires_in - TOKEN_REFRESH_BUFFER_SECONDS
+        )
+        return token
+
+    async def twitch_api_get(
+        self, path: str, *, params: list[tuple[str, str]]
+    ) -> dict:
+        """Call Twitch once, refreshing an expired token after a 401 response."""
+        session = await self.get_http_session()
+        for attempt in range(2):
+            token = await self.get_oauth_token(force_refresh=attempt > 0)
+            headers = {
+                "Client-ID": TWITCH_CLIENT_ID,
+                "Authorization": f"Bearer {token}",
+            }
+            async with session.get(
+                f"{TWITCH_API_URL}/{path}", headers=headers, params=params
+            ) as response:
+                if response.status == 401 and attempt == 0:
+                    continue
+                response.raise_for_status()
+                return await response.json()
+
+        raise RuntimeError("Twitch authentication failed after refreshing the token")
+
+    async def lookup_twitch_user(self, username: str) -> dict:
+        data = await self.twitch_api_get("users", params=[("login", username)])
+        users = data.get("data", [])
+        if not users:
+            raise ValueError(f"Twitch user {username!r} was not found")
+        return users[0]
+
+    async def get_live_streams(self, twitch_users: list[TwitchUser]) -> dict[str, dict]:
+        """Fetch each unique Twitch account once, even when several guilds track it."""
+        user_ids = list(
+            dict.fromkeys(str(user.twitch_user_id) for user in twitch_users)
+        )
+        live_streams: dict[str, dict] = {}
+        for start in range(0, len(user_ids), 100):
+            params = [("user_id", user_id) for user_id in user_ids[start : start + 100]]
+            data = await self.twitch_api_get("streams", params=params)
+            for stream in data.get("data", []):
+                login = stream.get("user_login")
+                if login:
+                    live_streams[login.lower()] = stream
+        return live_streams
+
+    @staticmethod
+    def build_stream_signature(data: dict) -> tuple:
+        return (
+            data.get("title"),
+            data.get("game_name"),
+            data.get("viewer_count"),
+            data.get("thumbnail_url"),
+        )
+
+    @staticmethod
+    def build_stream_list_embed(
+        guild_name: str, twitch_users: list[TwitchUser]
+    ) -> Embed:
+        """Build the shared permanent/ephemeral stream-directory embed."""
+        intro = (
+            f"This is the stream directory for **{guild_name}**. "
+            "Follow these channels so you're notified when they go live!\n\n"
+        )
+
+        entries = [
+            (
+                f"**{disnake.utils.escape_markdown(user.stream_display_name)}:**\n"
+                f"https://www.twitch.tv/{user.username}"
+            )
+            for user in twitch_users
+        ]
+        if not entries:
+            entries = ["No streams have been added yet."]
+
+        description = intro
+        omitted = 0
+        for index, entry in enumerate(entries):
+            separator = "" if description.endswith("\n\n") else "\n\n"
+            candidate = f"{description}{separator}{entry}"
+            if len(candidate) > STREAM_LIST_DESCRIPTION_LIMIT:
+                omitted = len(entries) - index
+                break
+            description = candidate
+
+        embed = Embed(
+            title=f"List of {guild_name} Streams!"[:256],
+            description=description,
+            color=STREAM_LIST_COLOR,
+        )
+        if omitted:
+            embed.set_footer(text=f"{omitted} additional stream(s) could not fit.")
+        return embed
+
+    async def get_announcement_channel(
+        self, channel_id: int
+    ) -> disnake.TextChannel | None:
+        channel = self.bot.get_channel(channel_id)
+        if channel is None:
+            try:
+                channel = await self.bot.fetch_channel(channel_id)
+            except (disnake.NotFound, disnake.Forbidden, disnake.HTTPException) as exc:
+                logging.warning(
+                    "Could not fetch announcement channel %s: %s", channel_id, exc
+                )
+                return None
+
+        if not isinstance(channel, disnake.TextChannel):
+            logging.warning("Announcement channel %s is not a text channel", channel_id)
+            return None
+        return channel
+
+    async def safe_delete_message_by_id(
+        self, channel_id: int, message_id: int
+    ) -> bool:
+        channel = await self.get_announcement_channel(channel_id)
+        if not channel:
+            return False
+        try:
+            message = await channel.fetch_message(message_id)
+            await message.delete()
+            return True
+        except disnake.NotFound:
+            return True
+        except disnake.Forbidden:
+            logging.warning("Missing permission to delete message %s", message_id)
+        except disnake.HTTPException as exc:
+            logging.warning("Could not delete message %s: %s", message_id, exc)
+        return False
+
+    async def fetch_tracked_message(
+        self, guild_id: int, username: str
+    ) -> disnake.Message | None:
+        key = self.notification_key(guild_id, username)
+        info = self.live_notifications.get(key)
+        if not info:
+            return None
+
+        channel = await self.get_announcement_channel(info["channel_id"])
+        if not channel:
+            return None
+        try:
+            return await channel.fetch_message(info["message_id"])
+        except disnake.NotFound:
+            self.live_notifications.pop(key, None)
+        except disnake.Forbidden:
+            logging.warning(
+                "Missing permission to fetch live message %s", info["message_id"]
+            )
+        except disnake.HTTPException as exc:
+            logging.warning(
+                "Could not fetch live message %s: %s", info["message_id"], exc
+            )
+        return None
+
+    async def safe_edit_message(
+        self, message: disnake.Message, *, embed: disnake.Embed
+    ) -> bool:
+        try:
+            await message.edit(embed=embed)
+            return True
+        except disnake.NotFound:
+            logging.info("Message %s was deleted before it could be edited", message.id)
+        except disnake.Forbidden:
+            logging.warning("Missing permission to edit message %s", message.id)
+        except disnake.HTTPException as exc:
+            logging.warning("Could not edit message %s: %s", message.id, exc)
+        return False
+
+    async def update_live_notification_if_needed(
+        self, guild_id: int, username: str, stream_data: dict
+    ) -> None:
+        key = self.notification_key(guild_id, username)
+        tracked = self.live_notifications.get(key)
+        if not tracked:
+            return
+
+        new_signature = self.build_stream_signature(stream_data)
+        if tracked.get("stream_signature") == new_signature:
+            return
+
+        message = await self.fetch_tracked_message(guild_id, username)
+        if message and await self.safe_edit_message(
+            message, embed=self.build_live_embed(stream_data)
+        ):
+            tracked["stream_signature"] = new_signature
+
+    async def send_live_notification(
         self,
-        ctx: ACI):
-        """ 
-        Clear all live notifications. If someone is life they will show up again.
-        """
-        for name in self.live_notifications:
-            message = self.live_notifications[name]
-            if message:
+        twitch_user: TwitchUser,
+        stream_data: dict,
+        settings: TwitchSettings,
+    ) -> None:
+        username = twitch_user.username.lower()
+        stream_data["profile_image_url"] = twitch_user.profile_pic
+        channel = await self.get_announcement_channel(settings.announcement_channel)
+        if not channel:
+            return
+
+        try:
+            message = await channel.send(
+                twitch_user.display_announce_msg,
+                embed=self.build_live_embed(stream_data),
+            )
+        except disnake.HTTPException as exc:
+            logging.warning(
+                "Could not announce %s in guild %s; retrying next poll: %s",
+                username,
+                twitch_user.guild_id,
+                exc,
+            )
+            return
+
+        key = self.notification_key(twitch_user.guild_id, username)
+        self.live_notifications[key] = {
+            "channel_id": channel.id,
+            "message_id": message.id,
+            "stream_signature": self.build_stream_signature(stream_data),
+        }
+        logging.info(
+            "Posted live notification for %s in guild %s",
+            username,
+            twitch_user.guild_id,
+        )
+
+    async def delete_live_notification(self, guild_id: int, username: str) -> None:
+        key = self.notification_key(guild_id, username)
+        info = self.live_notifications.get(key)
+        if info:
+            await self.safe_delete_message_by_id(
+                info["channel_id"], info["message_id"]
+            )
+        self.live_notifications.pop(key, None)
+
+    @staticmethod
+    def build_live_embed(data: dict) -> Embed:
+        """Build an embed for a live stream."""
+        url = f"https://www.twitch.tv/{data['user_login']}"
+        name = data["user_name"]
+        title = data["title"] or name
+        game = data["game_name"] or "Not set"
+        thumbnail = data["thumbnail_url"]
+
+        embed = Embed(url=url)
+        embed.add_field(
+            name=f"{name} is live on Twitch!",
+            value=f"[{title}]({url})",
+            inline=False,
+        )
+        embed.add_field(name="Game", value=game, inline=True)
+        embed.add_field(name="Viewers", value=data["viewer_count"], inline=True)
+        embed.set_thumbnail(data["profile_image_url"])
+        embed.set_image(thumbnail.format(width=1920, height=1080))
+        embed.set_default_color(int("0020BD", 16))
+        return embed
+
+    async def set_stream_list_message_id(
+        self, guild_id: int, message_id: int | None
+    ) -> None:
+        async with async_session() as session:
+            async with session.begin():
+                db = DB(session)
+                settings = await db.get_twitch_settings(guild_id)
+                if settings:
+                    settings.stream_list_message_id = message_id
+
+    async def sync_stream_list_message(self, guild_id: int) -> None:
+        """Create or edit the one permanent stream-directory message for a guild."""
+        lock = self._stream_list_locks.setdefault(guild_id, asyncio.Lock())
+        async with lock:
+            async with async_session() as session:
+                db = DB(session)
+                settings = await db.get_twitch_settings(guild_id)
+                twitch_users = await db.get_twitch_users(guild_id)
+
+            if not settings:
+                return
+
+            if not settings.stream_list_enabled:
+                if settings.stream_list_message_id and await self.safe_delete_message_by_id(
+                    settings.announcement_channel,
+                    settings.stream_list_message_id,
+                ):
+                    await self.set_stream_list_message_id(guild_id, None)
+                return
+
+            guild = self.bot.get_guild(guild_id)
+            if guild is None:
+                logging.warning("Could not sync stream list for unavailable guild %s", guild_id)
+                return
+
+            channel = await self.get_announcement_channel(
+                settings.announcement_channel
+            )
+            if not channel:
+                return
+
+            embed = self.build_stream_list_embed(guild.name, twitch_users)
+            message = None
+            if settings.stream_list_message_id:
                 try:
-                    await message.delete()
-                except (NotFound):
-                    print('Perhaps doves manually deleted? zzzz')
+                    message = await channel.fetch_message(
+                        settings.stream_list_message_id
+                    )
+                except disnake.NotFound:
+                    message = None
+                except disnake.Forbidden:
+                    logging.warning(
+                        "Missing permission to fetch the stream list in guild %s",
+                        guild_id,
+                    )
+                    return
+                except disnake.HTTPException as exc:
+                    logging.warning(
+                        "Could not fetch the stream list in guild %s: %s",
+                        guild_id,
+                        exc,
+                    )
+                    return
 
-        self.live_notifications = {}
-        await ctx.quick_embed("Live notifications have been deleted.", ephemeral=True)
-
-    # /del_twitch_user
-    @commands.has_role(STAFF_ROLE)
-    @commands.slash_command()
-    async def del_twitch_user(
-        self,
-        ctx: ACI,
-        username: str):
-        """
-        Delete a user from being announced
-        """
-        async with async_session() as session:
-            async with session.begin():
-                db = DB(session)
-
-                twitch_user = await db.get_twitch_user(username=username.lower())
-                if not twitch_user:
-                    await ctx.quick_embed(f"Cannot find twitch user {username}")
-
-                await db.delete(twitch_user)
-
-        await ctx.quick_embed(f"{username} deleted", ephemeral=True)
-
-    # /add_twitch_user
-    @commands.has_role(STAFF_ROLE)
-    @commands.slash_command()
-    async def add_twitch_user(
-            self,
-            ctx: ACI,
-            username: str,
-            announce_msg: str = None):
-        """
-        Add a twitch user to be announced
-        """
-        async with async_session() as session:
-            async with session.begin():
-                oauth_token = await self.get_oauth_token()
-                twitch_user_data = await self.lookup_twitch_user(username, oauth_token)
-                user_id = twitch_user_data['id']
-                profile_pic = twitch_user_data['profile_image_url']
-                display_name = twitch_user_data['display_name']
-
-                db = DB(session)
-
-                tw = TwitchUser(
-                    username=username.lower(),
-                    twitch_user_id=user_id,
-                    announce=True,
-                    announce_msg=announce_msg,
-                    profile_pic=profile_pic
+            try:
+                if message:
+                    await message.edit(content=None, embed=embed)
+                else:
+                    message = await channel.send(embed=embed)
+                    await self.set_stream_list_message_id(guild_id, message.id)
+                    logging.info(
+                        "Created permanent stream list in guild %s", guild_id
+                    )
+            except disnake.Forbidden:
+                logging.warning(
+                    "Missing permission to maintain stream list in guild %s", guild_id
+                )
+            except disnake.HTTPException as exc:
+                logging.warning(
+                    "Could not maintain stream list in guild %s: %s", guild_id, exc
                 )
 
-                await db.add(tw)
+    @commands.Cog.listener()
+    async def on_db_ready(self) -> None:
+        try:
+            async with async_session() as session:
+                db = DB(session)
+                settings_rows = await db.get_all_twitch_settings()
+            for settings in settings_rows:
+                if settings.stream_list_enabled:
+                    await self.sync_stream_list_message(settings.guild_id)
+        finally:
+            # Polling starts only after permanent directory messages have had
+            # the first opportunity to sync.
+            self._database_ready.set()
 
-        await ctx.quick_embed(f"{display_name} streams will now be announced!", ephemeral=True)
-
-    # /twitch_users
-    @commands.has_role(STAFF_ROLE)
+    @commands.guild_only()
+    @is_guild_staff()
     @commands.slash_command()
-    async def twitch_users(
-        self,
-        ctx: ACI) -> None:
-        """
-        Shows all twitch users added
-        """
-        async with async_session() as session:
-            db = DB(session)
+    async def clear_live_notis(self, ctx: ACI) -> None:
+        """Clear this server's live notifications; live streams will post again."""
+        keys = [
+            key for key in self.live_notifications if key[0] == ctx.guild.id
+        ]
+        for guild_id, username in keys:
+            await self.delete_live_notification(guild_id, username)
+        await ctx.quick_embed(
+            "This server's live notifications have been deleted.", ephemeral=True
+        )
 
-            tw = await db.get_twitch_users()
-            if not tw:
-                await ctx.quick_embed("No users added", ephemeral=True)
-                return
-            
-            s = ""
-            for user in tw:
-                s += f"`{user.username} - {user.display_announce_msg}`\n"
-
-        await ctx.quick_embed(s)
-        
-    # /set_announce_channel
-    @commands.has_role(STAFF_ROLE)
+    @commands.guild_only()
+    @is_guild_staff()
     @commands.slash_command()
-    async def set_announce_channel(
-        self,
-        ctx: ACI,
-        channel: TextChannel):
-        """
-        Set the channel for streams to be announced
-        """
+    async def del_twitch_user(self, ctx: ACI, username: str) -> None:
+        """Delete a Twitch user from this server."""
+        normalized_username = username.lower()
         async with async_session() as session:
             async with session.begin():
-
                 db = DB(session)
-                tws = await db.get_twitch_settings()
-                if not tws:
-                    tws = TwitchSettings(
-                        announcement_channel=channel.id,
-                        loop_length=5,
-                        delete_message_on_stream_end=True
+                twitch_user = await db.get_twitch_user(
+                    ctx.guild.id, normalized_username
+                )
+                if not twitch_user:
+                    await ctx.quick_embed(
+                        f"Cannot find Twitch user {username} in this server.",
+                        ephemeral=True,
                     )
-                    await db.add(tws)
-                else:
-                    tws.announcement_channel = channel.id
+                    return
+                await db.delete(twitch_user)
 
-        await ctx.quick_embed(f"Set {channel.mention} as stream announcement channel.", ephemeral=True)
+        await self.delete_live_notification(ctx.guild.id, normalized_username)
+        await self.sync_stream_list_message(ctx.guild.id)
+        await ctx.quick_embed(
+            f"{username} was removed from this server.", ephemeral=True
+        )
 
-    async def send_live_notification(self, data, channel_id):
-        async with async_session() as session:
-            db = DB(session)
-            broadcaster_name = data['user_login']
-            tw = await db.get_twitch_user(username=broadcaster_name)
-            if not tw:
-                logging.error(f"Could not find {broadcaster_name} in database.")
-                return
+    @commands.guild_only()
+    @is_guild_staff()
+    @commands.slash_command()
+    async def add_twitch_user(
+        self, ctx: ACI, username: str, announce_msg: str = None
+    ) -> None:
+        """Add a Twitch user to this server."""
+        twitch_user_data = await self.lookup_twitch_user(username)
+        normalized_username = twitch_user_data["login"].lower()
 
-            data['profile_image_url'] = tw.profile_pic
-            e = self.build_embed(data)
-
-        channel = self.bot.get_channel(channel_id)
-        if channel:
-            message = await channel.send(f"{tw.display_announce_msg}", embed=e)
-            self.live_notifications[broadcaster_name] = message
-
-    async def delete_live_notification(self, broadcaster_name):
-        message = self.live_notifications.get(broadcaster_name)
-        if message:
-            try:
-                await message.delete()
-            except (NotFound):
-                logging.error('Perhaps doves manually deleted? zzzz')
-
-            del self.live_notifications[broadcaster_name]
-
-    def build_embed(self, data):
-        """ Build embed for stream noti """
-        url = f'https://www.twitch.tv/{data["user_login"]}'
-        name = data['user_name']
-        title = data['title'] or name
-        game = data['game_name']
-        viewers = data['viewer_count']
-        started = data['started_at']
-        thumbnail = data['thumbnail_url']
-        profile_pic = data['profile_image_url']
-
-        e = Embed()
-        e.url = url
-        e.add_field(name=f"{name} is live on Twitch!", value=f'[{title}]({url})', inline=False)
-        e.add_field(name="Game", value=game, inline=True)
-        e.add_field(name="Viewers", value=viewers, inline=True)
-        e.set_thumbnail(profile_pic)
-        e.set_image(thumbnail.format(width=1920, height=1080)) 
-        e.set_default_color(int("0020BD", 16))
-        return e
-    
-    @tasks.loop(minutes=1)
-    async def check_live_status(self):
-        oauth_token = await self.get_oauth_token()
-        headers = {
-            'Client-ID': TWITCH_CLIENT_ID,
-            'Authorization': f'Bearer {oauth_token}'
-        }
         async with async_session() as session:
             async with session.begin():
                 db = DB(session)
-                twitch_users = await db.get_twitch_users()
-                tws = await db.get_twitch_settings()
-                if not tws:
-                    logging.error("No announcement channels set")
+                existing = await db.get_twitch_user(
+                    ctx.guild.id, normalized_username
+                )
+                if existing:
+                    await ctx.quick_embed(
+                        f"{twitch_user_data['display_name']} is already in this server's list.",
+                        ephemeral=True,
+                    )
                     return
-                announce_channel = tws.announcement_channel
 
-        async with aiohttp.ClientSession() as http_session:
-            for user in twitch_users:
-                url = f'https://api.twitch.tv/helix/streams?user_id={user.twitch_user_id}'
-                async with http_session.get(url, headers=headers) as resp:
-                    resp.raise_for_status()
-                    data = await resp.json()
+                await db.add(
+                    TwitchUser(
+                        guild_id=ctx.guild.id,
+                        username=normalized_username,
+                        display_name=twitch_user_data["display_name"],
+                        twitch_user_id=twitch_user_data["id"],
+                        announce=True,
+                        announce_msg=announce_msg,
+                        profile_pic=twitch_user_data["profile_image_url"],
+                    )
+                )
 
-                if data['data']:
-                    
-                    # update embed
-                    message = self.live_notifications.get(user.username)
-                    if message:
-                        data['data'][0]['profile_image_url'] = user.profile_pic
-                        e = self.build_embed(data['data'][0])
-                        try:
-                            await message.edit(embed=e)
-                        except NotFound:
-                            logging.error('Perhaps doves manually deleted? zzzz')
+        await self.sync_stream_list_message(ctx.guild.id)
+        await ctx.quick_embed(
+            (
+                f"{twitch_user_data['display_name']} streams will now be "
+                "announced in this server!"
+            ),
+            ephemeral=True,
+        )
 
+    async def send_stream_list_ephemeral(self, ctx: ACI) -> None:
+        async with async_session() as session:
+            db = DB(session)
+            twitch_users = await db.get_twitch_users(ctx.guild.id)
+        embed = self.build_stream_list_embed(ctx.guild.name, twitch_users)
+        await ctx.send(embed=embed, ephemeral=True)
 
-                    # user is live
-                    if user.username not in self.live_notifications:
-                        # announce
-                        await self.send_live_notification(data['data'][0], announce_channel)
+    @commands.guild_only()
+    @commands.slash_command()
+    async def stream_list(self, ctx: ACI) -> None:
+        """Show this server's stream directory privately."""
+        await self.send_stream_list_ephemeral(ctx)
+
+    @commands.guild_only()
+    @is_guild_staff()
+    @commands.slash_command()
+    async def twitch_users(self, ctx: ACI) -> None:
+        """Show this server's stream directory privately."""
+        await self.send_stream_list_ephemeral(ctx)
+
+    @commands.guild_only()
+    @is_guild_staff()
+    @commands.slash_command()
+    async def set_announce_channel(self, ctx: ACI, channel: TextChannel) -> None:
+        """Set this server's stream announcement channel."""
+        old_channel_id = None
+        old_message_id = None
+        stream_list_enabled = True
+
+        async with async_session() as session:
+            async with session.begin():
+                db = DB(session)
+                settings = await db.get_twitch_settings(ctx.guild.id)
+                if not settings:
+                    await db.add(
+                        TwitchSettings(
+                            guild_id=ctx.guild.id,
+                            announcement_channel=channel.id,
+                            loop_length=1,
+                            delete_message_on_stream_end=True,
+                            stream_list_enabled=True,
+                        )
+                    )
                 else:
-                    # user is NOT live
-                    if user.username in self.live_notifications:
-                        await self.delete_live_notification(user.username)
+                    old_channel_id = settings.announcement_channel
+                    old_message_id = settings.stream_list_message_id
+                    stream_list_enabled = settings.stream_list_enabled
+                    settings.announcement_channel = channel.id
+                    if old_channel_id != channel.id:
+                        settings.stream_list_message_id = None
+
+        if (
+            old_channel_id
+            and old_message_id
+            and old_channel_id != channel.id
+        ):
+            await self.safe_delete_message_by_id(old_channel_id, old_message_id)
+
+        if stream_list_enabled:
+            await self.sync_stream_list_message(ctx.guild.id)
+        await ctx.quick_embed(
+            f"Set {channel.mention} as this server's stream channel.",
+            ephemeral=True,
+        )
+
+    @commands.guild_only()
+    @is_guild_staff()
+    @commands.slash_command()
+    async def toggle_stream_list(self, ctx: ACI) -> None:
+        """Toggle this server's permanent stream-directory embed."""
+        async with async_session() as session:
+            async with session.begin():
+                db = DB(session)
+                settings = await db.get_twitch_settings(ctx.guild.id)
+                if not settings:
+                    await ctx.quick_embed(
+                        "Set a stream channel with `/set_announce_channel` first.",
+                        ephemeral=True,
+                    )
+                    return
+                settings.stream_list_enabled = not settings.stream_list_enabled
+                enabled = settings.stream_list_enabled
+
+        await self.sync_stream_list_message(ctx.guild.id)
+        state = "enabled" if enabled else "disabled"
+        await ctx.quick_embed(
+            f"The permanent stream list is now **{state}**.", ephemeral=True
+        )
+
+    async def poll_once(self) -> None:
+        async with async_session() as session:
+            db = DB(session)
+            twitch_users = await db.get_twitch_users()
+            settings_rows = await db.get_all_twitch_settings()
+
+        settings_by_guild = {
+            settings.guild_id: settings for settings in settings_rows
+        }
+        configured_users = [
+            user for user in twitch_users if user.guild_id in settings_by_guild
+        ]
+        if not configured_users:
+            return
+
+        live_streams = await self.get_live_streams(configured_users)
+        for user in configured_users:
+            username = user.username.lower()
+            key = self.notification_key(user.guild_id, username)
+            settings = settings_by_guild[user.guild_id]
+            try:
+                stream_data = live_streams.get(username)
+                if stream_data:
+                    stream_data["profile_image_url"] = user.profile_pic
+                    if key not in self.live_notifications:
+                        await self.send_live_notification(
+                            user, stream_data, settings
+                        )
+                    else:
+                        await self.update_live_notification_if_needed(
+                            user.guild_id, username, stream_data
+                        )
+                elif key in self.live_notifications:
+                    await self.delete_live_notification(user.guild_id, username)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logging.exception(
+                    "Could not process Twitch user %s in guild %s",
+                    username,
+                    user.guild_id,
+                )
+
+    @tasks.loop(minutes=1, reconnect=True)
+    async def check_live_status(self) -> None:
+        if not self.bot.is_ready():
+            logging.warning("Discord is disconnected; postponing the Twitch poll")
+            return
+
+        try:
+            await self.poll_once()
+        except asyncio.CancelledError:
+            raise
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            self._consecutive_poll_failures += 1
+            logging.warning(
+                "Twitch poll failed (%s consecutive); retrying next minute: %s",
+                self._consecutive_poll_failures,
+                exc,
+            )
+        except SQLAlchemyError:
+            self._consecutive_poll_failures += 1
+            logging.exception(
+                "Database error during Twitch poll (%s consecutive); "
+                "retrying next minute",
+                self._consecutive_poll_failures,
+            )
+        except Exception:
+            self._consecutive_poll_failures += 1
+            logging.exception(
+                "Unexpected Twitch poll error (%s consecutive); task remains active",
+                self._consecutive_poll_failures,
+            )
+        else:
+            if self._consecutive_poll_failures:
+                logging.info(
+                    "Twitch polling recovered after %s failed attempt(s)",
+                    self._consecutive_poll_failures,
+                )
+            self._consecutive_poll_failures = 0
 
     @check_live_status.before_loop
-    async def before_check_live_status(self):
+    async def before_check_live_status(self) -> None:
         await self.bot.wait_until_ready()
+        await self._database_ready.wait()
+
+    @check_live_status.error
+    async def check_live_status_error(self, error: BaseException) -> None:
+        logging.critical("Twitch polling task stopped unexpectedly", exc_info=error)
 
 
 def setup(bot):

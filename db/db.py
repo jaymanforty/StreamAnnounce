@@ -1,13 +1,11 @@
-from typing import List
-
-from sqlalchemy.orm import Session
 from sqlalchemy.future import select
-from sqlalchemy import or_
+from sqlalchemy.orm import Session
 from sqlalchemy.sql import func
 
 from db.models.twitch_user import TwitchUser
 from db.models.twitch_announce_settings import TwitchSettings
 from db.models.owners import BotOwner
+from db.models.welcome_settings import WelcomeSettings
 
 from errors import CustomCommandError
 
@@ -41,24 +39,40 @@ class DB:
     
     ### Twitch ###
 
-    async def get_twitch_user(self, user_id: int = None, username: str = None) -> TwitchUser:
-        """ Get the twitch user object """
+    async def get_twitch_user(self, guild_id: int, username: str) -> TwitchUser:
+        """Get one Twitch user belonging to one Discord guild."""
+        query = select(TwitchUser).where(
+            TwitchUser.guild_id == guild_id,
+            func.lower(TwitchUser.username) == username.lower(),
+        )
+        result = await self.db_session.execute(query)
+        return result.scalars().first()
+    
+    async def get_twitch_users(self, guild_id: int = None) -> list[TwitchUser]:
+        """Get Twitch users for one guild, or all assigned users for polling."""
+        query = select(TwitchUser).where(TwitchUser.guild_id.is_not(None))
+        if guild_id is not None:
+            query = query.where(TwitchUser.guild_id == guild_id)
+        query = query.order_by(func.lower(TwitchUser.username))
+        result = await self.db_session.execute(query)
+        return list(result.scalars().all())
+    
+    async def get_twitch_settings(self, guild_id: int) -> TwitchSettings:
+        """Get stream settings for one Discord guild."""
+        query = select(TwitchSettings).where(TwitchSettings.guild_id == guild_id)
+        result = await self.db_session.execute(query)
+        return result.scalars().first()
 
-        q = select(TwitchUser).where(func.lower(TwitchUser.username) == func.lower(username))
-        tw = await self.db_session.execute(q)
-        tw = tw.scalars().first()
-        return tw
-    
-    async def get_twitch_users(self) -> List[TwitchUser]:
-        """ Get all twitch users in db """
-        q = select(TwitchUser)
-        tw = await self.db_session.execute(q)
-        tw = tw.scalars().all()
-        return tw
-    
-    async def get_twitch_settings(self) -> TwitchSettings:
-        """ Get twitch settings object """
-        q = select(TwitchSettings)
-        tw = await self.db_session.execute(q)
-        tw = tw.scalars().first()
-        return tw
+    async def get_all_twitch_settings(self) -> list[TwitchSettings]:
+        """Get settings for every configured Discord guild."""
+        query = select(TwitchSettings).where(TwitchSettings.guild_id.is_not(None))
+        result = await self.db_session.execute(query)
+        return list(result.scalars().all())
+
+    ### Welcome messages ###
+
+    async def get_welcome_settings(self, guild_id: int) -> WelcomeSettings:
+        """Get welcome-message settings for one Discord server."""
+        q = select(WelcomeSettings).where(WelcomeSettings.guild_id == guild_id)
+        result = await self.db_session.execute(q)
+        return result.scalars().first()

@@ -3,3 +3,4 @@ from db.db import DB
 from db.models.twitch_user import TwitchUser
 from db.models.twitch_announce_settings import TwitchSettings
 from db.models.owners import BotOwner
+from db.models.welcome_settings import WelcomeSettings

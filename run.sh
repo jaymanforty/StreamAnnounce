@@ -1,9 +1,6 @@
 #!/bin/bash
-#copy .env file to config.env
-cp .env config.env
-set -a
-source config.env
-set +a
-#start bot with nohup command
+set -euo pipefail
+
+cd -- "$(dirname -- "$0")"
 source venv/bin/activate
-nohup python3 -u run.py &>> bot.log &
+exec python3 -u run.py

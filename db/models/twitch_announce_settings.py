@@ -1,18 +1,14 @@
-from sqlalchemy import Column, Integer, Boolean
-
+from sqlalchemy import BigInteger, Boolean, Column, Integer
 
 from db.config import Base
-from sqlalchemy.ext.hybrid import hybrid_property
 
 class TwitchSettings(Base):
-    __tablename__="twitch_settings"
+    __tablename__ = "twitch_settings"
 
-    id = Column(Integer, primary_key=True)
-    announcement_channel = Column(Integer)
-    loop_length = Column(Integer)
-    delete_message_on_stream_end = Column(Boolean)
-
-    def __init__(self,announcement_channel, loop_length, delete_message_on_stream_end):
-        self.announcement_channel = announcement_channel
-        self.loop_length = loop_length
-        self.delete_message_on_stream_end = delete_message_on_stream_end
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    guild_id = Column(BigInteger, nullable=False, unique=True, index=True)
+    announcement_channel = Column(BigInteger, nullable=False)
+    loop_length = Column(Integer, nullable=False, default=1)
+    delete_message_on_stream_end = Column(Boolean, nullable=False, default=True)
+    stream_list_enabled = Column(Boolean, nullable=False, default=True)
+    stream_list_message_id = Column(BigInteger)

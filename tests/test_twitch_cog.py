@@ -1,4 +1,5 @@
 import unittest
+import inspect
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
@@ -63,6 +64,16 @@ class StreamSignatureTests(unittest.TestCase):
                 "https://example/{width}x{height}.jpg",
             ),
         )
+
+
+class CommandParameterTests(unittest.TestCase):
+    def test_add_twitch_user_requires_custom_display_name(self):
+        parameters = inspect.signature(
+            TwitchCog.add_twitch_user.callback
+        ).parameters
+
+        self.assertIn("display_name", parameters)
+        self.assertIs(parameters["display_name"].default, inspect.Parameter.empty)
 
 
 if __name__ == "__main__":

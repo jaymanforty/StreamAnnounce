@@ -200,6 +200,7 @@ class LegacyAssignmentTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(user.guild_id, 777)
         self.assertEqual(settings.guild_id, 777)
+        self.assertFalse(settings.stream_list_enabled)
         await engine.dispose()
 
 

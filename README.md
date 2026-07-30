@@ -7,14 +7,16 @@ channel, permanent stream directory, and welcome-message settings.
 ## Stream directories
 
 Each configured stream channel can contain one permanent directory embed,
-modeled after a simple name-and-URL list. It is created when
-`/set_announce_channel` is run and automatically edited whenever a streamer is
-added or removed.
+modeled after a simple name-and-URL list. It is disabled by default; run
+`/toggle_stream_list` after setting the channel to create it. Once enabled, it
+is automatically edited whenever a streamer is added or removed.
 
 - `/stream_list` shows the exact directory embed privately to any member.
 - `/toggle_stream_list` enables or disables the permanent channel message.
-- `/set_announce_channel` moves announcements and the directory to a channel.
-- `/add_twitch_user` and `/del_twitch_user` only affect the current guild.
+- `/set_announce_channel` selects a channel and disables its directory by default.
+- `/add_twitch_user` accepts a Twitch username and the custom display name shown
+  in the directory.
+- `/del_twitch_user` only affects the current guild.
 
 Server members with **Manage Server** permission can configure the bot in any
 guild and manage that guild's delegated bot staff roles:

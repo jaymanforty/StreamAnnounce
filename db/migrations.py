@@ -34,7 +34,7 @@ def migrate_schema(connection) -> None:
             connection,
             "twitch_settings",
             "stream_list_enabled",
-            "stream_list_enabled BOOLEAN NOT NULL DEFAULT 1",
+            "stream_list_enabled BOOLEAN NOT NULL DEFAULT 0",
         )
         _add_column_if_missing(
             connection,

@@ -22,6 +22,7 @@ HTTP_TIMEOUT = aiohttp.ClientTimeout(total=30, connect=10)
 TOKEN_REFRESH_BUFFER_SECONDS = 60
 STREAM_LIST_COLOR = 0x4AA3FF
 STREAM_LIST_DESCRIPTION_LIMIT = 4096
+STREAM_DISPLAY_NAME_LIMIT = 100
 
 
 class TwitchCog(commands.Cog):
@@ -144,7 +145,7 @@ class TwitchCog(commands.Cog):
 
         entries = [
             (
-                f"**{disnake.utils.escape_markdown(user.stream_display_name)}:\n**"
+                f"**{disnake.utils.escape_markdown(user.stream_display_name)}:**\n"
                 f"https://www.twitch.tv/{user.username}"
             )
             for user in twitch_users
@@ -473,9 +474,29 @@ class TwitchCog(commands.Cog):
     @is_guild_staff()
     @commands.slash_command()
     async def add_twitch_user(
-        self, ctx: ACI, username: str, announce_msg: str = None
+        self,
+        ctx: ACI,
+        username: str,
+        display_name: str,
+        announce_msg: str = None,
     ) -> None:
-        """Add a Twitch user to this server."""
+        """Add a Twitch user with a custom directory display name."""
+        display_name = display_name.strip()
+        if not display_name:
+            await ctx.quick_embed(
+                "The display name cannot be empty.", ephemeral=True
+            )
+            return
+        if len(display_name) > STREAM_DISPLAY_NAME_LIMIT:
+            await ctx.quick_embed(
+                (
+                    "The display name must be "
+                    f"{STREAM_DISPLAY_NAME_LIMIT} characters or fewer."
+                ),
+                ephemeral=True,
+            )
+            return
+
         twitch_user_data = await self.lookup_twitch_user(username)
         normalized_username = twitch_user_data["login"].lower()
 
@@ -493,11 +514,11 @@ class TwitchCog(commands.Cog):
                     return
 
                 await db.add(
-                    TwitchUser(
-                        guild_id=ctx.guild.id,
-                        username=normalized_username,
-                        display_name=twitch_user_data["display_name"],
-                        twitch_user_id=twitch_user_data["id"],
+                        TwitchUser(
+                            guild_id=ctx.guild.id,
+                            username=normalized_username,
+                            display_name=display_name,
+                            twitch_user_id=twitch_user_data["id"],
                         announce=True,
                         announce_msg=announce_msg,
                         profile_pic=twitch_user_data["profile_image_url"],
@@ -507,8 +528,8 @@ class TwitchCog(commands.Cog):
         await self.sync_stream_list_message(ctx.guild.id)
         await ctx.quick_embed(
             (
-                f"{twitch_user_data['display_name']} streams will now be "
-                "announced in this server!"
+                f"{display_name} (`{normalized_username}`) streams will now "
+                "be announced in this server!"
             ),
             ephemeral=True,
         )
@@ -540,7 +561,6 @@ class TwitchCog(commands.Cog):
         """Set this server's stream announcement channel."""
         old_channel_id = None
         old_message_id = None
-        stream_list_enabled = True
 
         async with async_session() as session:
             async with session.begin():
@@ -553,28 +573,25 @@ class TwitchCog(commands.Cog):
                             announcement_channel=channel.id,
                             loop_length=1,
                             delete_message_on_stream_end=True,
-                            stream_list_enabled=True,
+                            stream_list_enabled=False,
                         )
                     )
                 else:
                     old_channel_id = settings.announcement_channel
                     old_message_id = settings.stream_list_message_id
-                    stream_list_enabled = settings.stream_list_enabled
                     settings.announcement_channel = channel.id
-                    if old_channel_id != channel.id:
-                        settings.stream_list_message_id = None
+                    settings.stream_list_enabled = False
+                    settings.stream_list_message_id = None
 
-        if (
-            old_channel_id
-            and old_message_id
-            and old_channel_id != channel.id
-        ):
+        if old_channel_id and old_message_id:
             await self.safe_delete_message_by_id(old_channel_id, old_message_id)
 
-        if stream_list_enabled:
-            await self.sync_stream_list_message(ctx.guild.id)
         await ctx.quick_embed(
-            f"Set {channel.mention} as this server's stream channel.",
+            (
+                f"Set {channel.mention} as this server's stream channel. "
+                "The permanent stream list is disabled; use "
+                "`/toggle_stream_list` to enable it."
+            ),
             ephemeral=True,
         )
 

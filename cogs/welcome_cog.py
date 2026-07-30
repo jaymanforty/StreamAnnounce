@@ -104,7 +104,7 @@ class WelcomeCog(commands.Cog):
 
     @commands.guild_only()
     @is_guild_staff()
-    @commands.slash_command()
+    @commands.slash_command(name="nc_set_welcome")
     async def set_welcome(
         self,
         ctx: ACI,
@@ -154,7 +154,7 @@ class WelcomeCog(commands.Cog):
 
     @commands.guild_only()
     @is_guild_staff()
-    @commands.slash_command()
+    @commands.slash_command(name="nc_disable_welcome")
     async def disable_welcome(self, ctx: ACI) -> None:
         """Disable welcome messages for this server."""
         async with async_session() as session:
@@ -172,7 +172,7 @@ class WelcomeCog(commands.Cog):
 
     @commands.guild_only()
     @is_guild_staff()
-    @commands.slash_command()
+    @commands.slash_command(name="nc_welcome_settings")
     async def welcome_settings(self, ctx: ACI) -> None:
         """Show the current welcome-message configuration."""
         async with async_session() as session:

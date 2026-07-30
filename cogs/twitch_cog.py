@@ -29,6 +29,11 @@ HTTP_TIMEOUT = aiohttp.ClientTimeout(total=30, connect=10)
 TOKEN_REFRESH_BUFFER_SECONDS = 60
 STREAM_LIST_COLOR = 0x4AA3FF
 STREAM_LIST_DESCRIPTION_LIMIT = 4096
+STREAM_LIST_MESSAGE_LIMIT = 1500
+DEFAULT_STREAM_LIST_MESSAGE = (
+    "This is the stream directory for **{server}**.\n"
+    "Follow these channels so you're notified when they go live!"
+)
 STREAM_DISPLAY_NAME_LIMIT = 100
 TWITCH_CATEGORY_NAME_LIMIT = 100
 
@@ -65,6 +70,27 @@ class TwitchCog(commands.Cog):
         if not category_name:
             return False
         return normalize_category_name(category_name) in allowed_category_keys
+
+    @staticmethod
+    def parse_stream_list_color(color: str) -> int:
+        """Parse a six-digit RGB hex color accepted with # or 0x prefixes."""
+        normalized = color.strip().lower()
+        if normalized.startswith("#"):
+            normalized = normalized[1:]
+        elif normalized.startswith("0x"):
+            normalized = normalized[2:]
+
+        if len(normalized) != 6:
+            raise ValueError("Color must contain exactly six hexadecimal digits")
+        try:
+            return int(normalized, 16)
+        except ValueError as exc:
+            raise ValueError("Color contains non-hexadecimal characters") from exc
+
+    @staticmethod
+    def format_stream_list_message_input(message: str) -> str:
+        """Convert slash-command newline markers into real embed line breaks."""
+        return message.replace("\\n", "\n").strip()
 
     async def get_http_session(self) -> aiohttp.ClientSession:
         if self._http_session is None or self._http_session.closed:
@@ -154,12 +180,19 @@ class TwitchCog(commands.Cog):
 
     @staticmethod
     def build_stream_list_embed(
-        guild_name: str, twitch_users: list[TwitchUser]
+        guild_name: str,
+        twitch_users: list[TwitchUser],
+        *,
+        intro_message: str | None = None,
+        color: int = STREAM_LIST_COLOR,
     ) -> Embed:
         """Build the shared permanent/ephemeral stream-directory embed."""
+        safe_guild_name = disnake.utils.escape_markdown(guild_name)
         intro = (
-            f"This is the stream directory for **{guild_name}**. "
-            "Follow these channels so you're notified when they go live!\n\n"
+            (intro_message or DEFAULT_STREAM_LIST_MESSAGE)
+            .replace("{server}", safe_guild_name)
+            .strip()
+            + "\n\n"
         )
 
         entries = [
@@ -185,7 +218,7 @@ class TwitchCog(commands.Cog):
         embed = Embed(
             title=f"List of {guild_name} Streams!"[:256],
             description=description,
-            color=STREAM_LIST_COLOR,
+            color=color,
         )
         if omitted:
             embed.set_footer(text=f"{omitted} additional stream(s) could not fit.")
@@ -267,7 +300,11 @@ class TwitchCog(commands.Cog):
         return False
 
     async def update_live_notification_if_needed(
-        self, guild_id: int, username: str, stream_data: dict
+        self,
+        guild_id: int,
+        username: str,
+        stream_data: dict,
+        color: int = STREAM_LIST_COLOR,
     ) -> None:
         key = self.notification_key(guild_id, username)
         tracked = self.live_notifications.get(key)
@@ -275,14 +312,18 @@ class TwitchCog(commands.Cog):
             return
 
         new_signature = self.build_stream_signature(stream_data)
-        if tracked.get("stream_signature") == new_signature:
+        if (
+            tracked.get("stream_signature") == new_signature
+            and tracked.get("embed_color") == color
+        ):
             return
 
         message = await self.fetch_tracked_message(guild_id, username)
         if message and await self.safe_edit_message(
-            message, embed=self.build_live_embed(stream_data)
+            message, embed=self.build_live_embed(stream_data, color=color)
         ):
             tracked["stream_signature"] = new_signature
+            tracked["embed_color"] = color
 
     async def send_live_notification(
         self,
@@ -299,7 +340,10 @@ class TwitchCog(commands.Cog):
         try:
             message = await channel.send(
                 twitch_user.display_announce_msg,
-                embed=self.build_live_embed(stream_data),
+                embed=self.build_live_embed(
+                    stream_data,
+                    color=settings.stream_list_color,
+                ),
             )
         except disnake.HTTPException as exc:
             logging.warning(
@@ -315,6 +359,7 @@ class TwitchCog(commands.Cog):
             "channel_id": channel.id,
             "message_id": message.id,
             "stream_signature": self.build_stream_signature(stream_data),
+            "embed_color": settings.stream_list_color,
         }
         logging.info(
             "Posted live notification for %s in guild %s",
@@ -332,7 +377,9 @@ class TwitchCog(commands.Cog):
         self.live_notifications.pop(key, None)
 
     @staticmethod
-    def build_live_embed(data: dict) -> Embed:
+    def build_live_embed(
+        data: dict, *, color: int = STREAM_LIST_COLOR
+    ) -> Embed:
         """Build an embed for a live stream."""
         url = f"https://www.twitch.tv/{data['user_login']}"
         name = data["user_name"]
@@ -340,7 +387,7 @@ class TwitchCog(commands.Cog):
         game = data["game_name"] or "Not set"
         thumbnail = data["thumbnail_url"]
 
-        embed = Embed(url=url)
+        embed = Embed(url=url, color=color)
         embed.add_field(
             name=f"{name} is live on Twitch!",
             value=f"[{title}]({url})",
@@ -350,7 +397,6 @@ class TwitchCog(commands.Cog):
         embed.add_field(name="Viewers", value=data["viewer_count"], inline=True)
         embed.set_thumbnail(data["profile_image_url"])
         embed.set_image(thumbnail.format(width=1920, height=1080))
-        embed.set_default_color(int("0020BD", 16))
         return embed
 
     async def set_stream_list_message_id(
@@ -394,7 +440,12 @@ class TwitchCog(commands.Cog):
             if not channel:
                 return
 
-            embed = self.build_stream_list_embed(guild.name, twitch_users)
+            embed = self.build_stream_list_embed(
+                guild.name,
+                twitch_users,
+                intro_message=settings.stream_list_message,
+                color=settings.stream_list_color,
+            )
             message = None
             if settings.stream_list_message_id:
                 try:
@@ -451,7 +502,7 @@ class TwitchCog(commands.Cog):
 
     @commands.guild_only()
     @is_guild_staff()
-    @commands.slash_command()
+    @commands.slash_command(name="nc_clear_live")
     async def clear_live_notis(self, ctx: ACI) -> None:
         """Clear this server's live notifications; live streams will post again."""
         keys = [
@@ -465,8 +516,8 @@ class TwitchCog(commands.Cog):
 
     @commands.guild_only()
     @is_guild_staff()
-    @commands.slash_command()
-    async def twitch_remove_user(self, ctx: ACI, username: str) -> None:
+    @commands.slash_command(name="nc_remove_streamer")
+    async def remove_streamer(self, ctx: ACI, username: str) -> None:
         """Delete a Twitch user from this server."""
         normalized_username = username.lower()
         async with async_session() as session:
@@ -491,8 +542,8 @@ class TwitchCog(commands.Cog):
 
     @commands.guild_only()
     @is_guild_staff()
-    @commands.slash_command()
-    async def twitch_add_user(
+    @commands.slash_command(name="nc_add_streamer")
+    async def add_streamer(
         self,
         ctx: ACI,
         username: str,
@@ -557,25 +608,31 @@ class TwitchCog(commands.Cog):
         async with async_session() as session:
             db = DB(session)
             twitch_users = await db.get_twitch_users(ctx.guild.id)
-        embed = self.build_stream_list_embed(ctx.guild.name, twitch_users)
+            settings = await db.get_twitch_settings(ctx.guild.id)
+        embed = self.build_stream_list_embed(
+            ctx.guild.name,
+            twitch_users,
+            intro_message=settings.stream_list_message if settings else None,
+            color=settings.stream_list_color if settings else STREAM_LIST_COLOR,
+        )
         await ctx.send(embed=embed, ephemeral=True)
 
     @commands.guild_only()
-    @commands.slash_command()
+    @commands.slash_command(name="nc_stream_list")
     async def stream_list(self, ctx: ACI) -> None:
         """Show this server's stream directory privately."""
         await self.send_stream_list_ephemeral(ctx)
 
     @commands.guild_only()
     @is_guild_staff()
-    @commands.slash_command()
-    async def twitch_users(self, ctx: ACI) -> None:
+    @commands.slash_command(name="nc_streamers")
+    async def streamers(self, ctx: ACI) -> None:
         """Show this server's stream directory privately."""
         await self.send_stream_list_ephemeral(ctx)
 
     @commands.guild_only()
     @is_guild_staff()
-    @commands.slash_command()
+    @commands.slash_command(name="nc_set_stream_channel")
     async def set_announce_channel(self, ctx: ACI, channel: TextChannel) -> None:
         """Set this server's stream announcement channel."""
         old_channel_id = None
@@ -609,14 +666,14 @@ class TwitchCog(commands.Cog):
             (
                 f"Set {channel.mention} as this server's stream channel. "
                 "The permanent stream list is disabled; use "
-                "`/toggle_stream_list` to enable it."
+                "`/nc_toggle_stream_list` to enable it."
             ),
             ephemeral=True,
         )
 
     @commands.guild_only()
     @is_guild_staff()
-    @commands.slash_command()
+    @commands.slash_command(name="nc_toggle_stream_list")
     async def toggle_stream_list(self, ctx: ACI) -> None:
         """Toggle this server's permanent stream-directory embed."""
         async with async_session() as session:
@@ -625,7 +682,10 @@ class TwitchCog(commands.Cog):
                 settings = await db.get_twitch_settings(ctx.guild.id)
                 if not settings:
                     await ctx.quick_embed(
-                        "Set a stream channel with `/set_announce_channel` first.",
+                        (
+                            "Set a stream channel with "
+                            "`/nc_set_stream_channel` first."
+                        ),
                         ephemeral=True,
                     )
                     return
@@ -640,8 +700,103 @@ class TwitchCog(commands.Cog):
 
     @commands.guild_only()
     @is_guild_staff()
-    @commands.slash_command()
-    async def twitch_category_filter(
+    @commands.slash_command(name="nc_set_stream_color")
+    async def set_stream_color(
+        self, ctx: ACI, color: str = None
+    ) -> None:
+        """Set the stream-directory accent color, or omit it to reset."""
+        if color is None:
+            parsed_color = STREAM_LIST_COLOR
+            response = (
+                f"Reset the stream-directory color to `#{STREAM_LIST_COLOR:06X}`."
+            )
+        else:
+            try:
+                parsed_color = self.parse_stream_list_color(color)
+            except ValueError:
+                await ctx.quick_embed(
+                    "Enter a six-digit hex color such as `#4AA3FF`.",
+                    ephemeral=True,
+                )
+                return
+            response = f"Set the stream-directory color to `#{parsed_color:06X}`."
+
+        async with async_session() as session:
+            async with session.begin():
+                db = DB(session)
+                settings = await db.get_twitch_settings(ctx.guild.id)
+                if not settings:
+                    await ctx.quick_embed(
+                        (
+                            "Set a stream channel with "
+                            "`/nc_set_stream_channel` first."
+                        ),
+                        ephemeral=True,
+                    )
+                    return
+                settings.stream_list_color = parsed_color
+                enabled = settings.stream_list_enabled
+
+        if enabled:
+            await self.sync_stream_list_message(ctx.guild.id)
+        await ctx.quick_embed(response, ephemeral=True)
+
+    @commands.guild_only()
+    @is_guild_staff()
+    @commands.slash_command(name="nc_set_stream_message")
+    async def set_stream_message(
+        self, ctx: ACI, message: str = None
+    ) -> None:
+        """Set the message above stream links, or omit it to reset."""
+        if message is None:
+            stored_message = None
+            response = "Reset the stream-directory message to the default."
+        else:
+            stored_message = self.format_stream_list_message_input(message)
+            if not stored_message:
+                await ctx.quick_embed(
+                    "The stream-directory message cannot be empty.",
+                    ephemeral=True,
+                )
+                return
+            if len(stored_message) > STREAM_LIST_MESSAGE_LIMIT:
+                await ctx.quick_embed(
+                    (
+                        "The stream-directory message must be "
+                        f"{STREAM_LIST_MESSAGE_LIMIT} characters or fewer."
+                    ),
+                    ephemeral=True,
+                )
+                return
+            response = (
+                "Updated the stream-directory message. Use `{server}` for the "
+                "server name and `\\n` for a new line."
+            )
+
+        async with async_session() as session:
+            async with session.begin():
+                db = DB(session)
+                settings = await db.get_twitch_settings(ctx.guild.id)
+                if not settings:
+                    await ctx.quick_embed(
+                        (
+                            "Set a stream channel with "
+                            "`/nc_set_stream_channel` first."
+                        ),
+                        ephemeral=True,
+                    )
+                    return
+                settings.stream_list_message = stored_message
+                enabled = settings.stream_list_enabled
+
+        if enabled:
+            await self.sync_stream_list_message(ctx.guild.id)
+        await ctx.quick_embed(response, ephemeral=True)
+
+    @commands.guild_only()
+    @is_guild_staff()
+    @commands.slash_command(name="nc_category_filter")
+    async def category_filter(
         self,
         ctx: ACI,
         category: str,
@@ -713,8 +868,8 @@ class TwitchCog(commands.Cog):
 
     @commands.guild_only()
     @is_guild_staff()
-    @commands.slash_command()
-    async def twitch_category_filters(self, ctx: ACI) -> None:
+    @commands.slash_command(name="nc_category_filters")
+    async def category_filters(self, ctx: ACI) -> None:
         """Show this guild's allowed Twitch categories."""
         async with async_session() as session:
             db = DB(session)
@@ -785,7 +940,10 @@ class TwitchCog(commands.Cog):
                         )
                     else:
                         await self.update_live_notification_if_needed(
-                            user.guild_id, username, stream_data
+                            user.guild_id,
+                            username,
+                            stream_data,
+                            color=settings.stream_list_color,
                         )
                 elif key in self.live_notifications:
                     await self.delete_live_notification(user.guild_id, username)

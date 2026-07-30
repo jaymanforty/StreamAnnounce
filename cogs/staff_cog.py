@@ -13,7 +13,7 @@ class StaffCog(commands.Cog):
 
     @commands.guild_only()
     @commands.has_guild_permissions(manage_guild=True)
-    @commands.slash_command()
+    @commands.slash_command(name="nc_add_staff_role")
     async def add_staff_role(self, ctx: ACI, role: disnake.Role) -> None:
         """Allow a role to configure this guild's bot features."""
         if role.is_default():
@@ -44,7 +44,7 @@ class StaffCog(commands.Cog):
 
     @commands.guild_only()
     @commands.has_guild_permissions(manage_guild=True)
-    @commands.slash_command()
+    @commands.slash_command(name="nc_remove_staff_role")
     async def remove_staff_role(self, ctx: ACI, role: disnake.Role) -> None:
         """Remove a role from this guild's bot staff list."""
         async with async_session() as session:
@@ -66,7 +66,7 @@ class StaffCog(commands.Cog):
 
     @commands.guild_only()
     @commands.has_guild_permissions(manage_guild=True)
-    @commands.slash_command()
+    @commands.slash_command(name="nc_staff_roles")
     async def staff_roles(self, ctx: ACI) -> None:
         """List this guild's configured bot staff roles."""
         async with async_session() as session:

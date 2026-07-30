@@ -1,4 +1,4 @@
-from sqlalchemy import BigInteger, Boolean, Column, Integer
+from sqlalchemy import BigInteger, Boolean, Column, Integer, String
 
 from db.config import Base
 
@@ -12,3 +12,5 @@ class TwitchSettings(Base):
     delete_message_on_stream_end = Column(Boolean, nullable=False, default=True)
     stream_list_enabled = Column(Boolean, nullable=False, default=False)
     stream_list_message_id = Column(BigInteger)
+    stream_list_color = Column(Integer, nullable=False, default=0x4AA3FF)
+    stream_list_message = Column(String(1500))

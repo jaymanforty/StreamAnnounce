@@ -66,10 +66,28 @@ class StreamSignatureTests(unittest.TestCase):
         )
 
 
+class LiveEmbedTests(unittest.TestCase):
+    def test_live_embed_uses_the_guild_stream_color(self):
+        embed = TwitchCog.build_live_embed(
+            {
+                "user_login": "nomcarver",
+                "user_name": "NomCarver",
+                "title": "Live now",
+                "game_name": "Battlefront II",
+                "viewer_count": 10,
+                "thumbnail_url": "https://example.com/{width}x{height}.jpg",
+                "profile_image_url": "https://example.com/profile.jpg",
+            },
+            color=0x7C3AED,
+        )
+
+        self.assertEqual(embed.colour.value, 0x7C3AED)
+
+
 class CommandParameterTests(unittest.TestCase):
     def test_add_twitch_user_requires_custom_display_name(self):
         parameters = inspect.signature(
-            TwitchCog.add_twitch_user.callback
+            TwitchCog.add_streamer.callback
         ).parameters
 
         self.assertIn("display_name", parameters)

@@ -8,24 +8,34 @@ channel, permanent stream directory, and welcome-message settings.
 
 Each configured stream channel can contain one permanent directory embed,
 modeled after a simple name-and-URL list. It is disabled by default; run
-`/toggle_stream_list` after setting the channel to create it. Once enabled, it
+`/nc_toggle_stream_list` after setting the channel to create it. Once enabled, it
 is automatically edited whenever a streamer is added or removed.
 
-- `/stream_list` shows the exact directory embed privately to any member.
-- `/toggle_stream_list` enables or disables the permanent channel message.
-- `/set_announce_channel` selects a channel and disables its directory by default.
-- `/twitch_add_user` accepts a Twitch username and the custom display name shown
+- `/nc_stream_list` shows the exact directory embed privately to any member.
+- `/nc_toggle_stream_list` enables or disables the permanent channel message.
+- `/nc_set_stream_channel` selects a channel and disables its directory by default.
+- `/nc_set_stream_color color:#7C3AED` changes the directory accent color. Omit
+  `color` to restore the default.
+- `/nc_set_stream_message message:Welcome to {server}!` changes the message above
+  the stream links. The `{server}` placeholder inserts the server name, and
+  `\n` inserts a new line so Discord Markdown lists can be entered through the
+  single-line command field. Omit `message` to restore the default.
+- `/nc_add_streamer` accepts a Twitch username and the custom display name shown
   in the directory.
-- `/twitch_del_user` only affects the current guild.
+- `/nc_remove_streamer` only affects the current guild.
+
+Directory color and message settings are stored separately for every guild.
+Changing either setting immediately updates the permanent directory when it is
+enabled, and `/nc_stream_list` uses the same customized appearance.
 
 ## Twitch category filters
 
 Category filters are guild-specific allowlists. With no filters configured, all
 live categories are announced.
 
-- `/twitch_category_filter category:<name>` adds an allowed category.
+- `/nc_category_filter category:<name>` adds an allowed category.
 - Use its `Remove` action to remove an allowed category.
-- `/twitch_category_filters` privately lists the current allowlist.
+- `/nc_category_filters` privately lists the current allowlist.
 
 Category matching is case-insensitive but otherwise uses the Twitch category
 name, such as `Just Chatting` or `Star Wars Battlefront II`. If a live streamer
@@ -35,9 +45,9 @@ on the next poll.
 Server members with **Manage Server** permission can configure the bot in any
 guild and manage that guild's delegated bot staff roles:
 
-- `/add_staff_role` grants a role access to stream and welcome configuration.
-- `/remove_staff_role` removes that access.
-- `/staff_roles` privately lists the configured roles.
+- `/nc_add_staff_role` grants a role access to stream and welcome configuration.
+- `/nc_remove_staff_role` removes that access.
+- `/nc_staff_roles` privately lists the configured roles.
 
 Staff roles are stored independently for each guild. Only members with
 **Manage Server** can change this list. Slash commands are registered globally
@@ -49,7 +59,7 @@ that owns the previously configured announcement channel.
 
 ## Welcome messages
 
-Run `/set_welcome`, select a text channel, and enter a message. The joining
+Run `/nc_set_welcome`, select a text channel, and enter a message. The joining
 member is always pinged. Templates support:
 
 - `{user}` — the member mention
@@ -57,8 +67,8 @@ member is always pinged. Templates support:
 - `{server}` — the server name
 - `{member_count}` — the server's current member count
 
-Use `/welcome_settings` to view the configuration and `/disable_welcome` to
-turn the feature off.
+Use `/nc_welcome_settings` to view the configuration and
+`/nc_disable_welcome` to turn the feature off.
 
 ## Reliability
 

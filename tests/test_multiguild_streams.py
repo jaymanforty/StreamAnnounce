@@ -5,7 +5,7 @@ from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
-from cogs.twitch_cog import TwitchCog
+from cogs.twitch_cog import STREAM_LIST_COLOR, TwitchCog
 from db import DB, TwitchSettings, TwitchUser
 from db.config import Base
 from db.migrations import assign_legacy_stream_data, migrate_schema
@@ -62,6 +62,13 @@ class GuildIsolationTests(unittest.IsolatedAsyncioTestCase):
 
 
 class StreamListEmbedTests(unittest.TestCase):
+    def test_slash_command_newline_markers_become_real_line_breaks(self):
+        message = TwitchCog.format_stream_list_message_input(
+            "Heading\\n- First item\\n- Second item"
+        )
+
+        self.assertEqual(message, "Heading\n- First item\n- Second item")
+
     def test_embed_matches_directory_layout_and_links(self):
         users = [
             SimpleNamespace(
@@ -85,6 +92,54 @@ class StreamListEmbedTests(unittest.TestCase):
         embed = TwitchCog.build_stream_list_embed("New Guild", [])
 
         self.assertIn("No streams have been added yet.", embed.description)
+
+    def test_custom_message_substitutes_server_and_customizes_color(self):
+        embed = TwitchCog.build_stream_list_embed(
+            "Nom_Carver",
+            [],
+            intro_message="Welcome to {server}'s creators!",
+            color=0x7C3AED,
+        )
+
+        self.assertIn("Welcome to Nom\\_Carver's creators!", embed.description)
+        self.assertNotIn("{server}", embed.description)
+        self.assertEqual(embed.colour.value, 0x7C3AED)
+
+    def test_default_stream_list_color_is_preserved(self):
+        embed = TwitchCog.build_stream_list_embed("New Guild", [])
+
+        self.assertEqual(embed.colour.value, STREAM_LIST_COLOR)
+
+    def test_custom_message_preserves_newlines_and_markdown_lists(self):
+        embed = TwitchCog.build_stream_list_embed(
+            "TestBot",
+            [],
+            intro_message=(
+                "Welcome to **{server}**!\n"
+                "Here are our streamers:\n"
+                "- Follow your favorites\n"
+                "- Turn on notifications"
+            ),
+        )
+
+        self.assertIn(
+            "Here are our streamers:\n- Follow your favorites\n"
+            "- Turn on notifications",
+            embed.description,
+        )
+
+
+class StreamListColorTests(unittest.TestCase):
+    def test_color_parser_accepts_supported_hex_formats(self):
+        self.assertEqual(TwitchCog.parse_stream_list_color("#4AA3FF"), 0x4AA3FF)
+        self.assertEqual(TwitchCog.parse_stream_list_color("0xabcdef"), 0xABCDEF)
+        self.assertEqual(TwitchCog.parse_stream_list_color("ABCDEF"), 0xABCDEF)
+
+    def test_color_parser_rejects_invalid_values(self):
+        for color in ("#123", "#GGAAFF", "1234567", ""):
+            with self.subTest(color=color):
+                with self.assertRaises(ValueError):
+                    TwitchCog.parse_stream_list_color(color)
 
 
 class LegacyMigrationTests(unittest.TestCase):
@@ -130,6 +185,8 @@ class LegacyMigrationTests(unittest.TestCase):
                 "guild_id",
                 "stream_list_enabled",
                 "stream_list_message_id",
+                "stream_list_color",
+                "stream_list_message",
             }
             <= settings_columns
         )
@@ -202,6 +259,8 @@ class LegacyAssignmentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(user.guild_id, 777)
         self.assertEqual(settings.guild_id, 777)
         self.assertFalse(settings.stream_list_enabled)
+        self.assertEqual(settings.stream_list_color, STREAM_LIST_COLOR)
+        self.assertIsNone(settings.stream_list_message)
         await engine.dispose()
 
 

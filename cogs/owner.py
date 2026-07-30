@@ -23,9 +23,9 @@ class OwnerCog(commands.Cog):
     ### Cogs ###
     ############
 
-    # /reload
+    # /nc_reload_extension
     @commands.is_owner()
-    @commands.slash_command()
+    @commands.slash_command(name="nc_reload_extension")
     async def reload_extension(
             self,
             ctx: ACI,
@@ -47,9 +47,9 @@ class OwnerCog(commands.Cog):
 
         await ctx.quick_embed(f"Reloaded **{cog_name}**")
 
-    # /unload
+    # /nc_unload_extension
     @commands.is_owner()
-    @commands.slash_command()
+    @commands.slash_command(name="nc_unload_extension")
     async def unload_extension(
         self, 
         ctx: ACI,
@@ -71,9 +71,9 @@ class OwnerCog(commands.Cog):
         await ctx.quick_embed(f"Unloaded cog **{cog_name}**")
 
 
-    # /load_extension
+    # /nc_load_extension
     @commands.is_owner()
-    @commands.slash_command()
+    @commands.slash_command(name="nc_load_extension")
     async def load_extension(
         self, 
         ctx: ACI,

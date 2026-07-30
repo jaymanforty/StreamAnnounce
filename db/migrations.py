@@ -42,6 +42,18 @@ def migrate_schema(connection) -> None:
             "stream_list_message_id",
             "stream_list_message_id BIGINT",
         )
+        _add_column_if_missing(
+            connection,
+            "twitch_settings",
+            "stream_list_color",
+            "stream_list_color INTEGER NOT NULL DEFAULT 4891647",
+        )
+        _add_column_if_missing(
+            connection,
+            "twitch_settings",
+            "stream_list_message",
+            "stream_list_message VARCHAR(1500)",
+        )
 
     Base.metadata.create_all(connection)
 

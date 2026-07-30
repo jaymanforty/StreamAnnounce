@@ -134,6 +134,7 @@ class LegacyMigrationTests(unittest.TestCase):
             <= settings_columns
         )
         self.assertIn("guild_staff_roles", tables)
+        self.assertIn("twitch_category_filters", tables)
         engine.dispose()
 
 

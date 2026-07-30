@@ -10,7 +10,14 @@ from disnake.ext import commands, tasks
 from sqlalchemy.exc import SQLAlchemyError
 
 from checks import is_guild_staff
-from db import DB, TwitchSettings, TwitchUser, async_session
+from db import (
+    DB,
+    TwitchCategoryFilter,
+    TwitchSettings,
+    TwitchUser,
+    async_session,
+    normalize_category_name,
+)
 from extensions import ACI
 
 
@@ -23,6 +30,7 @@ TOKEN_REFRESH_BUFFER_SECONDS = 60
 STREAM_LIST_COLOR = 0x4AA3FF
 STREAM_LIST_DESCRIPTION_LIMIT = 4096
 STREAM_DISPLAY_NAME_LIMIT = 100
+TWITCH_CATEGORY_NAME_LIMIT = 100
 
 
 class TwitchCog(commands.Cog):
@@ -46,6 +54,17 @@ class TwitchCog(commands.Cog):
     @staticmethod
     def notification_key(guild_id: int, username: str) -> tuple[int, str]:
         return guild_id, username.lower()
+
+    @staticmethod
+    def category_is_allowed(
+        category_name: str | None, allowed_category_keys: set[str]
+    ) -> bool:
+        """An empty allowlist permits everything; otherwise require an exact match."""
+        if not allowed_category_keys:
+            return True
+        if not category_name:
+            return False
+        return normalize_category_name(category_name) in allowed_category_keys
 
     async def get_http_session(self) -> aiohttp.ClientSession:
         if self._http_session is None or self._http_session.closed:
@@ -447,7 +466,7 @@ class TwitchCog(commands.Cog):
     @commands.guild_only()
     @is_guild_staff()
     @commands.slash_command()
-    async def del_twitch_user(self, ctx: ACI, username: str) -> None:
+    async def twitch_remove_user(self, ctx: ACI, username: str) -> None:
         """Delete a Twitch user from this server."""
         normalized_username = username.lower()
         async with async_session() as session:
@@ -473,7 +492,7 @@ class TwitchCog(commands.Cog):
     @commands.guild_only()
     @is_guild_staff()
     @commands.slash_command()
-    async def add_twitch_user(
+    async def twitch_add_user(
         self,
         ctx: ACI,
         username: str,
@@ -619,15 +638,120 @@ class TwitchCog(commands.Cog):
             f"The permanent stream list is now **{state}**.", ephemeral=True
         )
 
+    @commands.guild_only()
+    @is_guild_staff()
+    @commands.slash_command()
+    async def twitch_category_filter(
+        self,
+        ctx: ACI,
+        category: str,
+        action: str = commands.Param(
+            default="add",
+            choices={"Add": "add", "Remove": "remove"},
+        ),
+    ) -> None:
+        """Add or remove an allowed Twitch category for this guild."""
+        category_name = " ".join(category.split())
+        if not category_name:
+            await ctx.quick_embed(
+                "The Twitch category cannot be empty.", ephemeral=True
+            )
+            return
+        if len(category_name) > TWITCH_CATEGORY_NAME_LIMIT:
+            await ctx.quick_embed(
+                (
+                    "The Twitch category must be "
+                    f"{TWITCH_CATEGORY_NAME_LIMIT} characters or fewer."
+                ),
+                ephemeral=True,
+            )
+            return
+
+        category_key = normalize_category_name(category_name)
+        async with async_session() as session:
+            async with session.begin():
+                db = DB(session)
+                existing = await db.get_twitch_category_filter(
+                    ctx.guild.id, category_key
+                )
+
+                if action == "remove":
+                    if not existing:
+                        await ctx.quick_embed(
+                            f"**{category_name}** is not in this server's filter.",
+                            ephemeral=True,
+                        )
+                        return
+                    await db.delete(existing)
+                    response = (
+                        f"Removed **{existing.category_name}** from this server's "
+                        "Twitch category filter."
+                    )
+                else:
+                    if existing:
+                        await ctx.quick_embed(
+                            (
+                                f"**{existing.category_name}** is already in this "
+                                "server's filter."
+                            ),
+                            ephemeral=True,
+                        )
+                        return
+                    await db.add(
+                        TwitchCategoryFilter(
+                            guild_id=ctx.guild.id,
+                            category_key=category_key,
+                            category_name=category_name,
+                        )
+                    )
+                    response = (
+                        f"Added **{category_name}**. Only configured Twitch "
+                        "categories will now be announced in this server."
+                    )
+
+        await ctx.quick_embed(response, ephemeral=True)
+
+    @commands.guild_only()
+    @is_guild_staff()
+    @commands.slash_command()
+    async def twitch_category_filters(self, ctx: ACI) -> None:
+        """Show this guild's allowed Twitch categories."""
+        async with async_session() as session:
+            db = DB(session)
+            category_filters = await db.get_twitch_category_filters(ctx.guild.id)
+
+        if not category_filters:
+            await ctx.quick_embed(
+                "No category filter is configured; all Twitch categories are allowed.",
+                ephemeral=True,
+            )
+            return
+
+        categories = "\n".join(
+            f"- {category_filter.category_name}"
+            for category_filter in category_filters
+        )
+        await ctx.quick_embed(
+            "**Allowed Twitch categories:**\n" + categories,
+            ephemeral=True,
+        )
+
     async def poll_once(self) -> None:
         async with async_session() as session:
             db = DB(session)
             twitch_users = await db.get_twitch_users()
             settings_rows = await db.get_all_twitch_settings()
+            category_filter_rows = await db.get_all_twitch_category_filters()
 
         settings_by_guild = {
             settings.guild_id: settings for settings in settings_rows
         }
+        category_keys_by_guild: dict[int, set[str]] = {}
+        for category_filter in category_filter_rows:
+            category_keys_by_guild.setdefault(
+                category_filter.guild_id, set()
+            ).add(category_filter.category_key)
+
         configured_users = [
             user for user in twitch_users if user.guild_id in settings_by_guild
         ]
@@ -642,6 +766,18 @@ class TwitchCog(commands.Cog):
             try:
                 stream_data = live_streams.get(username)
                 if stream_data:
+                    allowed_category_keys = category_keys_by_guild.get(
+                        user.guild_id, set()
+                    )
+                    if not self.category_is_allowed(
+                        stream_data.get("game_name"), allowed_category_keys
+                    ):
+                        if key in self.live_notifications:
+                            await self.delete_live_notification(
+                                user.guild_id, username
+                            )
+                        continue
+
                     stream_data["profile_image_url"] = user.profile_pic
                     if key not in self.live_notifications:
                         await self.send_live_notification(

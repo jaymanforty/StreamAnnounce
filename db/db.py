@@ -7,6 +7,7 @@ from db.models.twitch_announce_settings import TwitchSettings
 from db.models.owners import BotOwner
 from db.models.welcome_settings import WelcomeSettings
 from db.models.guild_staff_role import GuildStaffRole
+from db.models.twitch_category_filter import TwitchCategoryFilter
 
 from errors import CustomCommandError
 
@@ -67,6 +68,39 @@ class DB:
     async def get_all_twitch_settings(self) -> list[TwitchSettings]:
         """Get settings for every configured Discord guild."""
         query = select(TwitchSettings).where(TwitchSettings.guild_id.is_not(None))
+        result = await self.db_session.execute(query)
+        return list(result.scalars().all())
+
+    ### Twitch category filters ###
+
+    async def get_twitch_category_filter(
+        self, guild_id: int, category_key: str
+    ) -> TwitchCategoryFilter:
+        """Get one allowed Twitch category for one guild."""
+        query = select(TwitchCategoryFilter).where(
+            TwitchCategoryFilter.guild_id == guild_id,
+            TwitchCategoryFilter.category_key == category_key,
+        )
+        result = await self.db_session.execute(query)
+        return result.scalars().first()
+
+    async def get_twitch_category_filters(
+        self, guild_id: int
+    ) -> list[TwitchCategoryFilter]:
+        """Get a guild's allowed Twitch categories."""
+        query = (
+            select(TwitchCategoryFilter)
+            .where(TwitchCategoryFilter.guild_id == guild_id)
+            .order_by(func.lower(TwitchCategoryFilter.category_name))
+        )
+        result = await self.db_session.execute(query)
+        return list(result.scalars().all())
+
+    async def get_all_twitch_category_filters(
+        self,
+    ) -> list[TwitchCategoryFilter]:
+        """Get all category filters for the polling pass."""
+        query = select(TwitchCategoryFilter)
         result = await self.db_session.execute(query)
         return list(result.scalars().all())
 

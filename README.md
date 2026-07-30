@@ -14,9 +14,23 @@ is automatically edited whenever a streamer is added or removed.
 - `/stream_list` shows the exact directory embed privately to any member.
 - `/toggle_stream_list` enables or disables the permanent channel message.
 - `/set_announce_channel` selects a channel and disables its directory by default.
-- `/add_twitch_user` accepts a Twitch username and the custom display name shown
+- `/twitch_add_user` accepts a Twitch username and the custom display name shown
   in the directory.
-- `/del_twitch_user` only affects the current guild.
+- `/twitch_del_user` only affects the current guild.
+
+## Twitch category filters
+
+Category filters are guild-specific allowlists. With no filters configured, all
+live categories are announced.
+
+- `/twitch_category_filter category:<name>` adds an allowed category.
+- Use its `Remove` action to remove an allowed category.
+- `/twitch_category_filters` privately lists the current allowlist.
+
+Category matching is case-insensitive but otherwise uses the Twitch category
+name, such as `Just Chatting` or `Star Wars Battlefront II`. If a live streamer
+switches to a category that is not allowed, their live announcement is removed
+on the next poll.
 
 Server members with **Manage Server** permission can configure the bot in any
 guild and manage that guild's delegated bot staff roles:

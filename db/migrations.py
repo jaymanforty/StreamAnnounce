@@ -5,6 +5,7 @@ from sqlalchemy import inspect, select, update
 from db.config import Base, async_session
 from db.models.twitch_announce_settings import TwitchSettings
 from db.models.twitch_user import TwitchUser
+from db.models.guild_member_settings import GuildMemberSettings
 
 
 def _add_column_if_missing(connection, table: str, column: str, ddl: str) -> None:

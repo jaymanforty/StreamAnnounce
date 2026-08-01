@@ -57,7 +57,7 @@ When upgrading from the original single-guild version, the bot adds the new
 database columns automatically. Existing streamers are assigned to the guild
 that owns the previously configured announcement channel.
 
-## Welcome messages
+## Member join and leave tools
 
 Run `/nc_set_welcome`, select a text channel, and enter a message. The joining
 member is always pinged. Templates support:
@@ -69,6 +69,12 @@ member is always pinged. Templates support:
 
 Use `/nc_welcome_settings` to view the configuration and
 `/nc_disable_welcome` to turn the feature off.
+
+- `/nc_set_auto_role role:@Member` gives every new non-bot member that role.
+  Omit `role` to disable auto-role. The bot's role must sit above the selected
+  role and have **Manage Roles** permission.
+- `/nc_toggle_leave_messages channel:#member-log` enables departure messages in
+  that channel; run it again to disable them.
 
 ## Reliability
 

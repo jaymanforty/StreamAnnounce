@@ -22,6 +22,8 @@ class CommandNamingTests(unittest.TestCase):
             TwitchCog.category_filters,
             WelcomeCog.set_welcome,
             WelcomeCog.disable_welcome,
+            WelcomeCog.set_auto_role,
+            WelcomeCog.toggle_leave_messages,
             WelcomeCog.welcome_settings,
             StaffCog.add_staff_role,
             StaffCog.remove_staff_role,

@@ -7,6 +7,7 @@ from db.models.twitch_announce_settings import TwitchSettings
 from db.models.owners import BotOwner
 from db.models.welcome_settings import WelcomeSettings
 from db.models.guild_staff_role import GuildStaffRole
+from db.models.guild_member_settings import GuildMemberSettings
 from db.models.twitch_category_filter import TwitchCategoryFilter
 
 from errors import CustomCommandError
@@ -144,4 +145,16 @@ class DB:
         """Get welcome-message settings for one Discord server."""
         q = select(WelcomeSettings).where(WelcomeSettings.guild_id == guild_id)
         result = await self.db_session.execute(q)
+        return result.scalars().first()
+
+    ### Member event settings ###
+
+    async def get_guild_member_settings(
+        self, guild_id: int
+    ) -> GuildMemberSettings:
+        """Get join/leave settings for one Discord server."""
+        query = select(GuildMemberSettings).where(
+            GuildMemberSettings.guild_id == guild_id
+        )
+        result = await self.db_session.execute(query)
         return result.scalars().first()
